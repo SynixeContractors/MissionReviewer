@@ -20,7 +20,11 @@ async function run(): Promise<void> {
     'MissionReviewer',
     'missionreviewer',
     release => {
-      return release.prerelease === false;
+      // A tagged action (@v1.2.3) downloads its own release, @main the latest
+      const ref = process.env.GITHUB_ACTION_REF ?? '';
+      return ref.startsWith('v')
+        ? release.tag_name === ref
+        : release.prerelease === false;
     },
     asset => {
       return isWin
