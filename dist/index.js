@@ -8,6 +8,10 @@ require('./sourcemap-register.js');/******/ (() => { // webpackBootstrap
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.annotationParams = exports.parseAnnotation = void 0;
+// The reviewer escapes newlines in fields as a literal `\n`
+function unescapeField(field) {
+    return (field !== null && field !== void 0 ? field : '').replace(/\\n/g, '\n');
+}
 function parseAnnotation(line) {
     const parts = line.split('||');
     return {
@@ -16,9 +20,9 @@ function parseAnnotation(line) {
         start_column: parseInt(parts[2]),
         end_column: parseInt(parts[3]),
         level: parts[4],
-        title: parts[5],
-        message: parts[6],
-        path: parts[7]
+        title: unescapeField(parts[5]),
+        message: unescapeField(parts[6]),
+        path: unescapeField(parts[7])
     };
 }
 exports.parseAnnotation = parseAnnotation;
@@ -168,133 +172,321 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 const child_process_1 = __nccwpck_require__(2081);
 const fs = __importStar(__nccwpck_require__(7147));
+const util_1 = __nccwpck_require__(3837);
 const core = __importStar(__nccwpck_require__(2186));
 const github = __importStar(__nccwpck_require__(5438));
 const fetch_github_release_1 = __nccwpck_require__(4676);
 const files_1 = __nccwpck_require__(1743);
 const annotations_1 = __nccwpck_require__(5598);
+const maps_1 = __nccwpck_require__(9671);
 const isWin = process.platform === 'win32';
 const file = 'missionreviewer.log';
+const execFileAsync = (0, util_1.promisify)(child_process_1.execFile);
 function run() {
     return __awaiter(this, void 0, void 0, function* () {
         yield (0, fetch_github_release_1.downloadRelease)('SynixeContractors', 'MissionReviewer', 'missionreviewer', release => {
-            return (process.env.GITHUB_ACTION_REF || '').startsWith('v') ? release.tag_name === process.env.GITHUB_ACTION_REF : release.prerelease === false; // a tagged action downloads its own release, @main the latest
+            var _a;
+            // A tagged action (@v1.2.3) downloads its own release, @main the latest
+            const ref = (_a = process.env.GITHUB_ACTION_REF) !== null && _a !== void 0 ? _a : '';
+            return ref.startsWith('v')
+                ? release.tag_name === ref
+                : release.prerelease === false;
         }, asset => {
             return isWin
                 ? asset.name === 'missionreviewer.exe'
                 : asset.name === 'missionreviewer';
         }, false, false);
-        fs.readdirSync('.').forEach(file => {
-            core.debug(file);
-        });
+        const binary = `${process.cwd()}/missionreviewer/${isWin ? 'missionreviewer.exe' : 'missionreviewer'}`;
         if (!isWin) {
-            (0, child_process_1.execSync)(`chmod +x ${process.cwd()}/missionreviewer/missionreviewer`);
-            console.log('missionreviewer is now executable');
+            fs.chmodSync(binary, 0o755);
+            core.info('missionreviewer is now executable');
         }
         let files = [];
         if (github.context.payload.pull_request) {
             files = yield new files_1.FileService(core.getInput('GITHUB_TOKEN', { required: true })).getFiles();
             core.debug(files.toString());
         }
+        const isChanged = (path) => path.length > 0 && files.some(f => f.includes(path));
+        // Give the filesystem a moment after downloading, executing a freshly written binary can fail with ETXTBSY
         yield new Promise(resolve => setTimeout(resolve, 3000));
-        (0, child_process_1.exec)(`${process.cwd()}/missionreviewer/${isWin ? 'missionreviewer.exe' : 'missionreviewer'}`, (error, stdout, stderr) => __awaiter(this, void 0, void 0, function* () {
-            if (error) {
-                core.error(`exec error: ${error}`);
-                return;
+        // Only a failure to run the reviewer fails the job, review findings never do
+        for (const output of [file, 'missionreviewer.maps']) {
+            if (fs.existsSync(output)) {
+                fs.unlinkSync(output);
             }
-            console.log(`stdout: ${stdout}`);
-            console.error(`stderr: ${stderr}`);
-            if (!fs.existsSync(file)) {
-                core.warning('No annotations file found.');
-                return;
+        }
+        try {
+            const { stdout, stderr } = yield execFileAsync(binary, [], {
+                maxBuffer: 64 * 1024 * 1024
+            });
+            core.info(stdout);
+            if (stderr) {
+                core.warning(stderr);
             }
-            const data = fs.readFileSync(file, 'utf8');
-            const lines = data.split('\n');
-            const annotations = lines
-                .filter(line => line.length > 0)
-                .map(annotations_1.parseAnnotation);
-            core.info(`Found ${annotations.length} annotations.`);
-            let approved = true;
-            let messages = {};
-            for (const annotation of annotations) {
-                switch (annotation.level) {
-                    case 'error':
-                        core.debug(`${annotation.path} - ${files.some(f => f.includes(annotation.path))}`);
-                        core.error(annotation.message, (0, annotations_1.annotationParams)(annotation));
-                        if (annotation.path &&
-                            files.some(f => f.includes(annotation.path))) {
-                            approved = false;
-                            messages[annotation.path] = [
-                                ...(messages[annotation.path] || []),
-                                annotation.message
-                            ];
-                        }
-                        break;
-                    case 'warning':
-                        core.warning(annotation.message, (0, annotations_1.annotationParams)(annotation));
-                        if (annotation.path &&
-                            files.some(f => f.includes(annotation.path))) {
-                            messages[annotation.path] = [
-                                ...(messages[annotation.path] || []),
-                                annotation.message
-                            ];
-                        }
-                        break;
-                    default:
-                        core.notice(annotation.message, (0, annotations_1.annotationParams)(annotation));
-                        break;
-                }
-            }
-            if (github.context.payload.pull_request) {
-                const octo = github.getOctokit(core.getInput('GITHUB_TOKEN'));
-                let options = {
-                    owner: github.context.repo.owner,
-                    repo: github.context.repo.repo,
-                    pull_number: github.context.payload.pull_request.number,
-                    body: '',
-                    event: 'COMMENT'
-                };
-                if (approved) {
-                    options.event = 'APPROVE';
-                }
-                else {
-                    let body = 'Found issues with the following files:\n';
-                    for (const path in messages) {
-                        body += `* ${path}\n`;
-                        let dedup = messages[path].filter((message, index) => {
-                            return messages[path].indexOf(message) === index;
-                        });
-                        for (const message of dedup) {
-                            body += `  * ${message}\n`;
-                        }
+        }
+        catch (error) {
+            core.setFailed(`missionreviewer failed to run: ${error}`);
+            return;
+        }
+        if (!fs.existsSync(file)) {
+            core.setFailed('missionreviewer did not write an annotations file.');
+            return;
+        }
+        const annotations = fs
+            .readFileSync(file, 'utf8')
+            .split('\n')
+            .filter(line => line.length > 0)
+            .map(annotations_1.parseAnnotation);
+        core.info(`Found ${annotations.length} annotations.`);
+        // GitHub only shows a limited number of annotations, so show the ones for changed files first
+        annotations.sort((a, b) => Number(isChanged(b.path)) - Number(isChanged(a.path)));
+        let approved = true;
+        const messages = {};
+        for (const annotation of annotations) {
+            const changed = isChanged(annotation.path);
+            switch (annotation.level) {
+                case 'error':
+                    core.error(annotation.message, (0, annotations_1.annotationParams)(annotation));
+                    if (changed) {
+                        approved = false;
+                        messages[annotation.path] = [
+                            ...(messages[annotation.path] || []),
+                            annotation.message
+                        ];
                     }
-                    options.body = body;
-                    options.event = 'REQUEST_CHANGES';
-                }
-                const comments = yield octo.rest.pulls.listReviews({
-                    owner: github.context.repo.owner,
-                    repo: github.context.repo.repo,
-                    pull_number: github.context.payload.pull_request.number
-                });
-                const brodskycomments = comments.data.filter(comment => {
-                    if (comment.user) {
-                        return (comment.user.login === 'SynixeBrodsky' &&
-                            comment.state === 'APPROVED');
+                    break;
+                case 'warning':
+                    core.warning(annotation.message, (0, annotations_1.annotationParams)(annotation));
+                    if (changed) {
+                        messages[annotation.path] = [
+                            ...(messages[annotation.path] || []),
+                            annotation.message
+                        ];
                     }
-                    else {
-                        return false;
-                    }
-                });
-                if (!approved ||
-                    brodskycomments.length == 0 ||
-                    brodskycomments[brodskycomments.length - 1].state !== 'APPROVE') {
-                    octo.rest.pulls.createReview(options);
+                    break;
+                default:
+                    core.notice(annotation.message, (0, annotations_1.annotationParams)(annotation));
+                    break;
+            }
+        }
+        try {
+            yield (0, maps_1.proposeMissingMaps)(core.getInput('GITHUB_TOKEN'));
+        }
+        catch (error) {
+            core.warning(`Failed to open a pull request for missing maps: ${error}`);
+        }
+        const pullRequest = github.context.payload.pull_request;
+        if (!pullRequest) {
+            return;
+        }
+        let body = '';
+        if (!approved) {
+            body = 'Found issues with the following files:\n';
+            for (const path in messages) {
+                body += `* ${path}\n`;
+                for (const message of new Set(messages[path])) {
+                    body += `  * ${message.replace(/\n/g, '\n    ')}\n`;
                 }
             }
-        }));
+        }
+        try {
+            const octokit = github.getOctokit(core.getInput('GITHUB_TOKEN'));
+            yield octokit.rest.pulls.createReview({
+                owner: github.context.repo.owner,
+                repo: github.context.repo.repo,
+                pull_number: pullRequest.number,
+                body,
+                event: approved ? 'APPROVE' : 'REQUEST_CHANGES'
+            });
+        }
+        catch (error) {
+            core.warning(`Failed to submit the review: ${error}`);
+        }
     });
 }
-run();
+run().catch(error => core.setFailed(`${error}`));
+
+
+/***/ }),
+
+/***/ 9671:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.proposeMissingMaps = void 0;
+const fs = __importStar(__nccwpck_require__(7147));
+const core = __importStar(__nccwpck_require__(2186));
+const github = __importStar(__nccwpck_require__(5438));
+/** Written by the reviewer: maps used by missions that are missing from maps.txt */
+const MISSING_MAPS = 'missionreviewer.maps';
+const MAPS_TXT = 'maps.txt';
+const BRANCH = 'missionreviewer/maps';
+function readMissing() {
+    if (!fs.existsSync(MISSING_MAPS)) {
+        return [];
+    }
+    return fs
+        .readFileSync(MISSING_MAPS, 'utf8')
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line.length > 0);
+}
+function listedMaps(content) {
+    return content
+        .split('\n')
+        .map(line => line.trim().toLowerCase())
+        .filter(line => line.length > 0 && !line.startsWith('#'));
+}
+/**
+ * Open (or update) a pull request adding maps that merged missions use to maps.txt.
+ * Only runs for pushes to the default branch, so maps from unmerged pull requests are not added.
+ */
+function proposeMissingMaps(token) {
+    var _a;
+    return __awaiter(this, void 0, void 0, function* () {
+        const missing = readMissing();
+        if (missing.length === 0) {
+            return;
+        }
+        const context = github.context;
+        const defaultBranch = (_a = context.payload.repository) === null || _a === void 0 ? void 0 : _a.default_branch;
+        if (context.eventName !== 'push' ||
+            !defaultBranch ||
+            context.ref !== `refs/heads/${defaultBranch}`) {
+            core.info(`Maps missing from ${MAPS_TXT}: ${missing.join(', ')}. A pull request is opened after merging.`);
+            return;
+        }
+        const octokit = github.getOctokit(token);
+        const { owner, repo } = context.repo;
+        const open = yield octokit.rest.pulls.list({
+            owner,
+            repo,
+            state: 'open',
+            head: `${owner}:${BRANCH}`
+        });
+        if (open.data.length > 0) {
+            // Leave the open pull request alone if it already adds every missing map
+            const onBranch = yield octokit.rest.repos.getContent({
+                owner,
+                repo,
+                path: MAPS_TXT,
+                ref: BRANCH
+            });
+            if (!Array.isArray(onBranch.data) && onBranch.data.type === 'file') {
+                const listed = listedMaps(Buffer.from(onBranch.data.content, 'base64').toString('utf8'));
+                if (missing.every(map => listed.includes(map.toLowerCase()))) {
+                    core.info(`Pull request #${open.data[0].number} already adds ${missing.join(', ')}`);
+                    return;
+                }
+            }
+        }
+        const current = yield octokit.rest.repos.getContent({
+            owner,
+            repo,
+            path: MAPS_TXT,
+            ref: context.sha
+        });
+        if (Array.isArray(current.data) || current.data.type !== 'file') {
+            core.warning(`${MAPS_TXT} is not a file`);
+            return;
+        }
+        const content = Buffer.from(current.data.content, 'base64')
+            .toString('utf8')
+            .replace(/\s*$/, '\n') + missing.map(map => `${map}\n`).join('');
+        // Start the branch again from the pushed commit, so the pull request only changes maps.txt
+        try {
+            yield octokit.rest.git.updateRef({
+                owner,
+                repo,
+                ref: `heads/${BRANCH}`,
+                sha: context.sha,
+                force: true
+            });
+        }
+        catch (_b) {
+            yield octokit.rest.git.createRef({
+                owner,
+                repo,
+                ref: `refs/heads/${BRANCH}`,
+                sha: context.sha
+            });
+        }
+        yield octokit.rest.repos.createOrUpdateFileContents({
+            owner,
+            repo,
+            path: MAPS_TXT,
+            branch: BRANCH,
+            sha: current.data.sha,
+            message: `Add ${missing.join(', ')} to ${MAPS_TXT}`,
+            content: Buffer.from(content, 'utf8').toString('base64')
+        });
+        const body = [
+            `Missions on these maps were merged, but the maps are not in \`${MAPS_TXT}\`:`,
+            '',
+            ...missing.map(map => `* \`${map}\``),
+            '',
+            'They are added at the end of the file, move them to the right section if needed.',
+            '',
+            'Opened by the mission reviewer.'
+        ].join('\n');
+        if (open.data.length > 0) {
+            yield octokit.rest.pulls.update({
+                owner,
+                repo,
+                pull_number: open.data[0].number,
+                title: `Add missing maps to ${MAPS_TXT}`,
+                body
+            });
+            core.info(`Updated pull request #${open.data[0].number}`);
+        }
+        else {
+            const created = yield octokit.rest.pulls.create({
+                owner,
+                repo,
+                head: BRANCH,
+                base: defaultBranch,
+                title: `Add missing maps to ${MAPS_TXT}`,
+                body
+            });
+            core.info(`Opened pull request #${created.data.number}`);
+        }
+    });
+}
+exports.proposeMissingMaps = proposeMissingMaps;
 
 
 /***/ }),
