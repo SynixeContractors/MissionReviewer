@@ -3,6 +3,7 @@ pub mod checks;
 pub mod discover;
 pub mod maps;
 pub mod mission;
+pub mod modpack;
 pub mod report;
 pub mod versions;
 
