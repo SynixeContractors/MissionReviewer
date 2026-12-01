@@ -29,6 +29,8 @@ Options:
   -V, --version  Show the version
 
 Exits with 1 when a reviewed mission has errors (only when paths are given).
+Set MISSIONREVIEWER_MODPACK to a Swifty repository URL to check classes against the Synixe mods
+in it (CI does this against the Synixe modpack by default, `off` turns it off).
 Set NO_COLOR to turn off colors.";
 
 fn main() -> ExitCode {
@@ -57,6 +59,12 @@ fn main() -> ExitCode {
 fn ci() {
     // An empty root keeps paths relative (contracts/...), the action matches them to changed files
     let missions = scan_repository(Path::new(""));
+    // CI checks against the Synixe modpack unless told otherwise
+    missionreviewer::modpack::init(Some(
+        std::env::var(missionreviewer::modpack::MODPACK_ENV)
+            .as_deref()
+            .unwrap_or(missionreviewer::modpack::DEFAULT_MODPACK),
+    ));
     let mut messages = missions
         .par_iter()
         .flat_map_iter(|mission| {
@@ -106,6 +114,12 @@ fn cli(args: &[String]) -> ExitCode {
     }
     missions.sort();
     missions.dedup();
+    // Locally the modpack check is opt-in, set MISSIONREVIEWER_MODPACK to a Swifty repository URL
+    missionreviewer::modpack::init(
+        std::env::var(missionreviewer::modpack::MODPACK_ENV)
+            .ok()
+            .as_deref(),
+    );
 
     let results = missions
         .par_iter()

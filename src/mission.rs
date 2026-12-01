@@ -90,6 +90,10 @@ pub fn check(dir: &Path) -> Result<Vec<Annotation>, String> {
         Box::new(SqmCode::new()),
     ];
     messages.extend(scripts::script_files_check(dir));
+    messages.extend(crate::modpack::check(
+        dir,
+        (&mission_processed, mission.config()),
+    ));
     // 0: Contract, 1: Sub-Contract, 2: Training, 3: Special
     match get_number(config.config(), "synixe_type") {
         Some((0..=2, _)) if version >= 3 && !skip_lobby => {
