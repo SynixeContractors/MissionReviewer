@@ -178,7 +178,7 @@ const file = 'missionreviewer.log';
 function run() {
     return __awaiter(this, void 0, void 0, function* () {
         yield (0, fetch_github_release_1.downloadRelease)('SynixeContractors', 'MissionReviewer', 'missionreviewer', release => {
-            return release.prerelease === false;
+            return (process.env.GITHUB_ACTION_REF || '').startsWith('v') ? release.tag_name === process.env.GITHUB_ACTION_REF : release.prerelease === false; // a tagged action downloads its own release, @main the latest
         }, asset => {
             return isWin
                 ? asset.name === 'missionreviewer.exe'
