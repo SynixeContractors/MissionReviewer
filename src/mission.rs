@@ -198,6 +198,15 @@ pub fn read_description(dir: &Path) -> Result<Description, Vec<Annotation>> {
     let description = dir.join("description.ext");
     let display = description.display().to_string();
     if !description.is_file() {
+        if let Some(found) = misplaced_template(dir) {
+            return Err(vec![error(
+                &display,
+                &format!(
+                    "The mission template is in `{}`, move its contents (`description.ext`, `do_not_edit`, `edit_me`, ...) into the mission folder",
+                    found.display()
+                ),
+            )]);
+        }
         return Err(vec![error(&display, "`description.ext` is missing")]);
     }
     if let Err(e) = std::fs::read_to_string(&description) {
@@ -258,6 +267,24 @@ pub fn read_mission(dir: &Path) -> Result<(Processed, ConfigReport), Vec<Annotat
     };
     let workspace = workspace(dir, &display)?;
     parse(&workspace, &["mission.sqm"], &display, "mission.sqm")
+}
+
+/// A copy of the mission template one or two folders below `dir`, relative to `dir`
+fn misplaced_template(dir: &Path) -> Option<std::path::PathBuf> {
+    fn is_template(dir: &Path) -> bool {
+        dir.join("description.ext").is_file() && dir.join("edit_me").is_dir()
+    }
+    for child in crate::discover::subdirectories(dir) {
+        if is_template(&child) {
+            return child.strip_prefix(dir).ok().map(Path::to_path_buf);
+        }
+        for grandchild in crate::discover::subdirectories(&child) {
+            if is_template(&grandchild) {
+                return grandchild.strip_prefix(dir).ok().map(Path::to_path_buf);
+            }
+        }
+    }
+    None
 }
 
 fn error(path: &str, message: &str) -> Annotation {
@@ -327,5 +354,28 @@ fn parse(
                 )
             })
             .collect()),
+    }
+}
+
+#[cfg(test)]
+mod template_location_tests {
+    use super::misplaced_template;
+
+    #[test]
+    fn finds_template_in_a_subfolder() {
+        let dir = std::env::temp_dir().join(format!("mr-template-{}", std::process::id()));
+        let nested = dir.join("mission");
+        std::fs::create_dir_all(nested.join("edit_me")).unwrap();
+        std::fs::write(nested.join("description.ext"), "").unwrap();
+        assert_eq!(misplaced_template(&dir), Some("mission".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_template_below() {
+        let dir = std::env::temp_dir().join(format!("mr-no-template-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("edit_me")).unwrap();
+        assert_eq!(misplaced_template(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
